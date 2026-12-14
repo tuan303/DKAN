@@ -4,6 +4,8 @@ import { auth, db } from '../lib/firebase';
 import { isSuperAdmin, SUPER_ADMINS } from '../lib/adminAccess';
 import { collection, query, where, getDocs, doc, setDoc, updateDoc, deleteDoc, addDoc, getDoc, onSnapshot, orderBy, limit, runTransaction } from 'firebase/firestore';
 import type { LoginLogEntry } from '../lib/loginLog';
+import { adminMonthOptions, configMonthYear, monthLabel } from '../lib/adminMonths';
+import { monthRegistrationLock } from '../lib/monthRegistrationLock';
 import * as xlsx from 'xlsx';
 import { Header } from '../components/Header';
 import { Navigation } from '../components/Navigation';
@@ -1226,8 +1228,8 @@ export default function Admin() {
                         onChange={(e) => setSelectedMonth(e.target.value)}
                         className="bg-surface border border-outline-variant hover:border-primary/40 transition-colors rounded-lg px-3 py-1.5 text-sm outline-none font-bold text-primary shadow-sm cursor-pointer"
                        >
-                         {MONTHS.map(m => (
-                           <option key={m} value={`2026-${m}`}>Tháng {m}/2026</option>
+                         {adminMonthOptions(currentMonthStr, selectedMonth).map(month => (
+                           <option key={month} value={month}>{monthLabel(month)}</option>
                          ))}
                        </select>
                     </div>
@@ -1412,8 +1414,8 @@ export default function Admin() {
                         onChange={(e) => setSelectedMonth(e.target.value)}
                         className="bg-surface border border-outline-variant hover:border-primary/40 transition-colors rounded-lg px-3 py-1.5 text-sm outline-none font-bold text-primary shadow-sm cursor-pointer"
                        >
-                         {MONTHS.map(m => (
-                           <option key={m} value={`2026-${m}`}>Tháng {m}/2026</option>
+                         {adminMonthOptions(currentMonthStr, selectedMonth).map(month => (
+                           <option key={month} value={month}>{monthLabel(month)}</option>
                          ))}
                        </select>
                     </div>
@@ -1722,8 +1724,8 @@ export default function Admin() {
                           onChange={(e) => setSelectedMonth(e.target.value)}
                           className="bg-surface border border-outline-variant hover:border-primary/40 transition-colors rounded-lg px-3 py-1.5 text-sm outline-none cursor-pointer"
                         >
-                          {MONTHS.map(m => (
-                            <option key={m} value={`2026-${m}`}>Tháng {m}</option>
+                          {adminMonthOptions(currentMonthStr, selectedMonth).map(month => (
+                            <option key={month} value={month}>{monthLabel(month)}</option>
                           ))}
                         </select>
                       </div>
@@ -1906,13 +1908,13 @@ export default function Admin() {
             <div className="bg-surface-container-lowest rounded-xl shadow-sm border border-outline-variant overflow-hidden flex flex-col">
               <div className="p-md border-b border-outline-variant bg-surface-container-low focus:outline-none">
                 <h2 className="text-headline-sm text-on-surface uppercase">Cấu hình ĐK ĂN HÀNG THÁNG</h2>
-                <p className="font-body-md text-on-surface-variant text-[13px] mt-1">Đóng / Mở form đăng ký suất ăn theo tháng (Năm 2026).</p>
+                <p className="font-body-md text-on-surface-variant text-[13px] mt-1">Đóng / Mở form đăng ký suất ăn theo tháng. Mỗi tháng áp dụng cho lần sắp tới của tháng đó (năm ghi cạnh tên tháng).</p>
               </div>
               <div className="p-md grid grid-cols-2 md:grid-cols-3 gap-md focus:outline-none">
                 {MONTHS.map(month => (
                   <div key={month} className="flex flex-col self-start min-w-0 bg-surface p-sm rounded-lg border border-outline-variant gap-2">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-label-md truncate">Tháng {month}</span>
+                      <span className="font-label-md truncate">Tháng {month}/{configMonthYear(month, currentMonthStr)}</span>
                       <button
                         onClick={() => handleToggleMonth(month)}
                         title={monthlyStatus[month] ? 'Đang mở đăng ký — bấm để khóa' : 'Đang khóa — bấm để mở đăng ký'}
@@ -1942,6 +1944,12 @@ export default function Admin() {
                           </span>
                           {savingMonths[month] ? 'Đang lưu...' : 'Lưu'}
                         </button>
+                        {/* Giờ khóa đã qua (vd. còn giờ khóa của năm trước) thì bật tháng vẫn KHÓA đăng ký. */}
+                        {monthRegistrationLock({ [month]: true }, monthlyExpiry, month, Date.now()) !== null && (
+                          <p className="text-[11px] leading-snug text-error">
+                            Giờ tự động khóa đã qua: nhân sự chưa đăng ký được tháng này. Đặt giờ khóa mới rồi bấm Lưu (hoặc xoá giờ khóa) nếu muốn mở đăng ký.
+                          </p>
+                        )}
                       </div>
                     )}
                   </div>
@@ -2265,8 +2273,8 @@ export default function Admin() {
                       onChange={(e) => setSelectedMonth(e.target.value)}
                       className="bg-surface border border-outline-variant rounded px-2 py-0.5 text-sm outline-none"
                      >
-                       {MONTHS.map(m => (
-                         <option key={m} value={`2026-${m}`}>Tháng {m} / 2026</option>
+                       {adminMonthOptions(currentMonthStr, selectedMonth).map(month => (
+                         <option key={month} value={month}>{monthLabel(month)}</option>
                        ))}
                      </select>
                   </div>

@@ -3,7 +3,8 @@ import clsx from 'clsx';
 import { Header } from '../components/Header';
 import { Navigation } from '../components/Navigation';
 import { auth, db } from '../lib/firebase';
-import { collection, doc, getDoc, getDocs, setDoc, query, where } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocFromServer, getDocs, setDoc, query, where } from 'firebase/firestore';
+import { monthRegistrationLock } from '../lib/monthRegistrationLock';
 import { Footer } from '../components/Footer';
 import { SurveyBanner } from '../components/SurveyBanner';
 
@@ -28,7 +29,10 @@ export default function ScheduleMonth() {
   const [userEmail, setUserEmail] = useState<string | null>('');
   const [monthlyStatus, setMonthlyStatus] = useState<Record<string, boolean>>({});
   const [monthlyExpiry, setMonthlyExpiry] = useState<Record<string, string>>({});
-  
+  // Chỉ coi tháng là mở khi đã đọc được CẢ nút bật/tắt lẫn giờ tự động khóa. Đọc
+  // dở dang (có nút bật mà chưa có giờ khóa) từng làm tháng đã khóa hiện thành mở.
+  const [configState, setConfigState] = useState<'loading' | 'ready' | 'error'>('loading');
+
   const [blockedMonths, setBlockedMonths] = useState<Record<string, boolean>>({});
   
   const [selectedMonthIndex, setSelectedMonthIndex] = useState(new Date().getMonth());
@@ -131,13 +135,14 @@ export default function ScheduleMonth() {
   const isPartialMonth = !isPastMonth && weekdaysCount < fullMonthWeekdays;
   const firstMealDateLabel = `${String(firstMealDay).padStart(2, '0')}/${String(selectedMonthIndex + 1).padStart(2, '0')}`;
   const monthString = (selectedMonthIndex + 1).toString().padStart(2, '0');
-  let isMonthOpen = monthlyStatus[monthString] ?? false; 
-  if (isMonthOpen && monthlyExpiry[monthString]) {
-    const expiryDate = new Date(monthlyExpiry[monthString]);
-    if (new Date() > expiryDate) {
-      isMonthOpen = false;
-    }
-  }
+  // Tháng đã qua / không còn ngày làm việc nào thì khóa luôn, như máy chủ Mini App.
+  const isMonthOpen = configState === 'ready' && !isPastMonth && weekdaysCount > 0
+    && monthRegistrationLock(monthlyStatus, monthlyExpiry, monthString, Date.now()) === null;
+  const monthClosedMessage = configState === 'loading'
+    ? 'Đang kiểm tra thời hạn đăng ký của tháng này...'
+    : configState === 'error'
+      ? 'Chưa tải được thời hạn đăng ký. Thầy/Cô vui lòng tải lại trang rồi thử lại.'
+      : 'Tháng này hiện không mở đăng ký. Vui lòng liên hệ Bộ phận Dinh dưỡng để được hỗ trợ.';
   const isUserBlocked = blockedMonths[`${selectedYear}-${monthString}`] ?? false;
 
   useEffect(() => {
@@ -218,19 +223,22 @@ export default function ScheduleMonth() {
   }, [cancelDates]);
 
   const fetchConfigAndEvents = async () => {
+    // Nút bật/tắt tháng và giờ tự động khóa đọc CÙNG LÚC và chỉ áp dụng khi đọc được
+    // cả hai; đọc hỏng thì trang coi như đang khóa (configState 'error').
     try {
-      // Current month config check
-      const monthlyDoc = await getDoc(doc(db, 'settings', 'monthlyConfig'));
-      if (monthlyDoc.exists()) {
-        const data = monthlyDoc.data() as Record<string, boolean>;
-        setMonthlyStatus(data);
-      }
-      
-      const expiryDoc = await getDoc(doc(db, 'settings', 'monthlyExpiry'));
-      if (expiryDoc.exists()) {
-        setMonthlyExpiry(expiryDoc.data() as Record<string, string>);
-      }
+      const [monthlyDoc, expiryDoc] = await Promise.all([
+        getDoc(doc(db, 'settings', 'monthlyConfig')),
+        getDoc(doc(db, 'settings', 'monthlyExpiry')),
+      ]);
+      setMonthlyStatus(monthlyDoc.exists() ? monthlyDoc.data() as Record<string, boolean> : {});
+      setMonthlyExpiry(expiryDoc.exists() ? expiryDoc.data() as Record<string, string> : {});
+      setConfigState('ready');
+    } catch (err) {
+      console.error('Không đọc được cấu hình đăng ký tháng:', err);
+      setConfigState('error');
+    }
 
+    try {
       const cancelConfigDoc = await getDoc(doc(db, 'settings', 'cancelConfig'));
       if (cancelConfigDoc.exists()) {
         setCancelExtendUntil(cancelConfigDoc.data().extendUntil || '');
@@ -272,7 +280,7 @@ export default function ScheduleMonth() {
     if (!isMonthOpen) {
       setSubmitStatus({
         type: 'error',
-        message: 'Tháng này hiện không mở đăng ký. Vui lòng liên hệ Bộ phận Dinh dưỡng để được hỗ trợ.'
+        message: monthClosedMessage
       });
       return;
     }
@@ -329,6 +337,36 @@ export default function ScheduleMonth() {
             message: `Thầy/Cô đã đăng ký lúc: ${dateStr}`
           });
           setIsSubmitting(false);
+          return;
+        }
+
+        // Đọc lại khóa tháng từ MÁY CHỦ ngay trước khi ghi: trang có thể mở từ trước lúc
+        // quản trị khóa tháng / đặt giờ tự động khóa. Không đọc được thì không ghi.
+        let freshLock: ReturnType<typeof monthRegistrationLock>;
+        try {
+          const [freshStatus, freshExpiry] = await Promise.all([
+            getDocFromServer(doc(db, 'settings', 'monthlyConfig')),
+            getDocFromServer(doc(db, 'settings', 'monthlyExpiry')),
+          ]);
+          const statusData = freshStatus.exists() ? freshStatus.data() as Record<string, boolean> : {};
+          const expiryData = freshExpiry.exists() ? freshExpiry.data() as Record<string, string> : {};
+          setMonthlyStatus(statusData);
+          setMonthlyExpiry(expiryData);
+          setConfigState('ready');
+          freshLock = monthRegistrationLock(statusData, expiryData, monthString, Date.now());
+        } catch (err) {
+          console.error('Không kiểm tra lại được khóa tháng trước khi đăng ký:', err);
+          setSubmitStatus({
+            type: 'error',
+            message: 'Chưa kiểm tra được thời hạn đăng ký. Thầy/Cô vui lòng kiểm tra kết nối mạng rồi thử lại.'
+          });
+          return;
+        }
+        if (freshLock) {
+          setSubmitStatus({
+            type: 'error',
+            message: 'Tháng này hiện không mở đăng ký. Vui lòng liên hệ Bộ phận Dinh dưỡng để được hỗ trợ.'
+          });
           return;
         }
 
@@ -425,9 +463,15 @@ export default function ScheduleMonth() {
 
     } catch (error) {
       console.error(error);
+      // Firestore rules từ chối đơn của tháng đã khóa / quá giờ tự động khóa (giờ máy chủ).
+      const code = String((error as { code?: unknown } | null)?.code ?? '');
       setSubmitStatus({
         type: 'error',
-        message: 'Có lỗi xảy ra, vui lòng thử lại sau.'
+        message: code.includes('permission-denied')
+          ? 'Tháng này hiện không mở đăng ký. Vui lòng liên hệ Bộ phận Dinh dưỡng để được hỗ trợ.'
+          : code.includes('unavailable') || code.includes('deadline-exceeded')
+            ? 'Chưa kiểm tra được thời hạn đăng ký. Thầy/Cô vui lòng kiểm tra kết nối mạng rồi thử lại.'
+            : 'Có lỗi xảy ra, vui lòng thử lại sau.'
       });
     } finally {
       setIsSubmitting(false);
@@ -876,7 +920,7 @@ export default function ScheduleMonth() {
                   {!isMonthOpen && !isUserBlocked && (
                     <div className="mb-4 p-sm rounded-lg text-body-md flex items-start gap-2 bg-error-container text-error opacity-80">
                       <span className="material-symbols-outlined text-[18px] mt-0.5">info</span>
-                      <p>Tháng này hiện không mở đăng ký. Vui lòng liên hệ Bộ phận Dinh dưỡng để được hỗ trợ.</p>
+                      <p>{monthClosedMessage}</p>
                     </div>
                   )}
 

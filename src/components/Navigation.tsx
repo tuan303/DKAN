@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { collection, doc, getDoc, getDocs } from 'firebase/firestore';
 import { auth, db } from '../lib/firebase';
 import { isSuperAdmin } from '../lib/adminAccess';
+import { monthRegistrationLock } from '../lib/monthRegistrationLock';
 import { useCurrentAccount } from '../lib/useCurrentAccount';
 import { ADMIN_MENU_GROUPS, ADMIN_TABS, resolveAdminTab } from '../lib/adminNavigation';
 import { SchoolSidebar, type SchoolNavigationGroup, type SchoolNavigationLink } from './SchoolSidebar';
@@ -26,6 +27,7 @@ export function Navigation({ className, adminMode = false }: { className?: strin
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState<string | null>(null);
   const [monthlyStatus, setMonthlyStatus] = useState<Record<string, boolean>>({});
+  const [monthlyExpiry, setMonthlyExpiry] = useState<Record<string, unknown>>({});
   const [configLoading, setConfigLoading] = useState(true);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
@@ -40,6 +42,7 @@ export function Navigation({ className, adminMode = false }: { className?: strin
       const current = () => active && version === requestVersion && auth.currentUser?.uid === user?.uid;
       setIsAdmin(Boolean(user && isSuperAdmin(user.email)));
       setMonthlyStatus({});
+      setMonthlyExpiry({});
       setConfigLoading(Boolean(user));
       if (!user) return;
 
@@ -62,8 +65,14 @@ export function Navigation({ className, adminMode = false }: { className?: strin
         })();
       }
 
-      void getDoc(doc(db, 'settings', 'monthlyConfig')).then(snapshot => {
+      // Trạng thái tháng theo CẢ nút bật/tắt lẫn giờ tự động khóa (trước đây chỉ theo nút,
+      // nên tháng đã quá giờ khóa vẫn hiện "Mở đăng ký").
+      void Promise.all([
+        getDoc(doc(db, 'settings', 'monthlyConfig')),
+        getDoc(doc(db, 'settings', 'monthlyExpiry')),
+      ]).then(([snapshot, expirySnapshot]) => {
         if (!current()) return;
+        setMonthlyExpiry(expirySnapshot.exists() ? expirySnapshot.data() : {});
         if (snapshot.exists()) setMonthlyStatus(Object.fromEntries(Object.entries(snapshot.data()).filter((entry): entry is [string, boolean] => typeof entry[1] === 'boolean')));
       }).catch(error => {
         if (current()) console.error('Error loading registration configuration:', error);
@@ -187,7 +196,7 @@ export function Navigation({ className, adminMode = false }: { className?: strin
         <section aria-labelledby="account-registration-title">
           <h3 id="account-registration-title" className="mb-2 text-label-md text-on-surface">Trạng thái đăng ký theo tháng</h3>
           <div className="space-y-2">
-            {Object.entries(monthlyStatus).sort(([a], [b]) => a.localeCompare(b)).map(([month, isOpen]) => <div key={month} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface-container-low px-3 py-2.5 text-body-sm"><span>Tháng {month}</span><span className={clsx('rounded-md px-2 py-1 text-[11px] font-semibold', isOpen ? 'bg-tertiary-container text-on-tertiary-container' : 'bg-surface-container text-on-surface-variant')}>{isOpen ? 'Mở đăng ký' : 'Đã khóa'}</span></div>)}
+            {Object.keys(monthlyStatus).sort((a, b) => a.localeCompare(b)).map(month => ({ month, isOpen: monthRegistrationLock(monthlyStatus, monthlyExpiry, month, Date.now()) === null })).map(({ month, isOpen }) => <div key={month} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface-container-low px-3 py-2.5 text-body-sm"><span>Tháng {month}</span><span className={clsx('rounded-md px-2 py-1 text-[11px] font-semibold', isOpen ? 'bg-tertiary-container text-on-tertiary-container' : 'bg-surface-container text-on-surface-variant')}>{isOpen ? 'Mở đăng ký' : 'Đã khóa'}</span></div>)}
             {Object.keys(monthlyStatus).length === 0 && <p className="rounded-lg bg-surface-container-low p-3 text-body-sm text-on-surface-variant">{configLoading ? 'Đang tải cấu hình…' : 'Chưa có dữ liệu cấu hình tháng.'}</p>}
           </div>
         </section>
